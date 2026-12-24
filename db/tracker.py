@@ -12,6 +12,12 @@ from pathlib import Path
 
 DB_PATH = Path("db") / "applications.db"
 
+# Statuses the dashboard / API may set.  "Unconfirmed" is used by the scrapers
+# when a submit button was clicked but the site did not confirm the application.
+VALID_STATUSES = {
+    "Applied", "Unconfirmed", "Interview", "Offer", "Rejected", "Withdrawn", "Ghosted",
+}
+
 
 class ApplicationTracker:
     """Thread-safe SQLite wrapper for application tracking."""
@@ -44,6 +50,9 @@ class ApplicationTracker:
                 )
                 """
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_applications_url ON applications(job_url)"
+            )
             conn.commit()
 
     # ──────────────────────────────────
@@ -69,13 +78,17 @@ class ApplicationTracker:
             conn.commit()
             return cur.lastrowid
 
-    def update_status(self, app_id: int, status: str):
+    def update_status(self, app_id: int, status: str) -> bool:
+        """Update a record's status. Returns False if the status is not allowed or the id is unknown."""
+        if status not in VALID_STATUSES:
+            return False
         with self._lock, self._connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE applications SET status = ? WHERE id = ?",
                 (status, app_id),
             )
             conn.commit()
+            return cur.rowcount > 0
 
     def get_all(self) -> list[dict]:
         with self._connect() as conn:
@@ -92,11 +105,28 @@ class ApplicationTracker:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def already_applied(self, company: str, role: str, platform: str) -> bool:
-        """Prevent duplicate applications."""
+    def already_applied(
+        self, company: str, role: str, platform: str, job_url: str = ""
+    ) -> bool:
+        """
+        Prevent duplicate applications.
+
+        The job URL is the most reliable identity.  Company+role matching is
+        only used when the company is known: many different postings share the
+        placeholder company "Unknown" and must not be treated as duplicates.
+        """
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM applications WHERE company=? AND role=? AND platform=?",
-                (company, role, platform),
-            ).fetchone()
-        return row is not None
+            if job_url:
+                row = conn.execute(
+                    "SELECT 1 FROM applications WHERE job_url=? AND platform=?",
+                    (job_url, platform),
+                ).fetchone()
+                if row is not None:
+                    return True
+            if company and company != "Unknown":
+                row = conn.execute(
+                    "SELECT 1 FROM applications WHERE company=? AND role=? AND platform=?",
+                    (company, role, platform),
+                ).fetchone()
+                return row is not None
+        return False

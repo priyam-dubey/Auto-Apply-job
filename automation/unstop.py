@@ -9,6 +9,8 @@ Strategy:
 
 from __future__ import annotations
 
+from urllib.parse import quote_plus
+
 from automation.base_scraper import BaseScraper, human_delay, type_like_human
 
 
@@ -16,33 +18,41 @@ class UnstopScraper(BaseScraper):
 
     PLATFORM = "unstop"
     BASE_URL = "https://unstop.com"
+    CONFIRM_PHRASES = (
+        "successfully applied", "applied successfully", "application submitted",
+        "application has been submitted", "you have applied",
+    )
 
     # ──────────────────────────────────────────────
+    def _is_logged_in(self) -> bool:
+        return "/dashboard" in (self.page.url or "")
+
     def login(self) -> bool:
-        self.page.goto(f"{self.BASE_URL}/dashboard", wait_until="networkidle")
+        self._goto(f"{self.BASE_URL}/dashboard")
         human_delay(2, 4)
 
-        if "/dashboard" in self.page.url:
+        if self._is_logged_in():
             self._log("✅ Logged in via cookies")
             return True
 
         if self.headless:
-            self._log("❌ Not logged in and headless mode — cannot prompt")
+            self._log("❌ Not logged in and HEADLESS=true. Add fresh session cookies, "
+                      "or set HEADLESS=false to log in manually.")
             return False
 
-        print("\n🔐 Please log in to Unstop in the browser window, then press ENTER …")
-        input()
-        self.page.goto(f"{self.BASE_URL}/dashboard", wait_until="networkidle")
-        return "/dashboard" in self.page.url
+        self._goto(f"{self.BASE_URL}/login")
+        return self._wait_for_manual_login(self._is_logged_in, "Unstop")
 
     # ──────────────────────────────────────────────
     def search_jobs(self) -> list[dict]:
         role = self.user_data.get("role", "")
-        search_url = f"{self.BASE_URL}/jobs?q={role.replace(' ', '+')}&type=job"
-        self.page.goto(search_url, wait_until="networkidle")
+        search_url = f"{self.BASE_URL}/jobs?q={quote_plus(role)}&type=job"
+        if not self._goto(search_url):
+            return []
         human_delay(2, 4)
 
         jobs: list[dict] = []
+        seen: set[str] = set()
 
         cards = self.page.query_selector_all(".job-card, .opportunity--wrapper")
         for card in cards:
@@ -52,8 +62,13 @@ class UnstopScraper(BaseScraper):
                 location_el = card.query_selector(".location, .job-location")
                 link_el = card.query_selector("a[href]")
 
-                href = link_el.get_attribute("href") if link_el else ""
+                href = (link_el.get_attribute("href") if link_el else "") or ""
+                if not href:
+                    continue
                 job_url = href if href.startswith("http") else f"{self.BASE_URL}{href}"
+                if job_url in seen:
+                    continue
+                seen.add(job_url)
 
                 jobs.append({
                     "title": title_el.inner_text().strip() if title_el else "Unknown",
@@ -64,21 +79,24 @@ class UnstopScraper(BaseScraper):
                     "experience_required": 0,
                 })
             except Exception as exc:
-                self._log(f"⚠️  Card parse error: {exc}")
+                self._log(f"⚠️  Card parse error: {type(exc).__name__}")
 
         self._log(f"Found {len(jobs)} jobs on Unstop")
         return jobs
 
     # ──────────────────────────────────────────────
-    def apply_to_job(self, job: dict) -> bool:
-        self.page.goto(job["url"], wait_until="networkidle")
-        human_delay(2, 4)
-
+    def fetch_description(self, job: dict) -> None:
+        if not self._open_job(job):
+            return
         try:
             desc_el = self.page.query_selector(".job-description, .description-section")
             job["description"] = desc_el.inner_text() if desc_el else ""
         except Exception:
             job["description"] = ""
+
+    def apply_to_job(self, job: dict) -> bool:
+        if not self._open_job(job):
+            return False
 
         apply_btn = (
             self.page.query_selector("button:has-text('Apply')")
@@ -106,7 +124,7 @@ class UnstopScraper(BaseScraper):
                     type_like_human(inp, "I am excited about this opportunity and believe my skills are a great fit.")
                 human_delay(0.3, 0.8)
             except Exception as exc:
-                self._log(f"⚠️  Field error: {exc}")
+                self._log(f"⚠️  Field error: {type(exc).__name__}")
 
         submit_btn = (
             self.page.query_selector("button[type='submit']")
@@ -114,11 +132,7 @@ class UnstopScraper(BaseScraper):
         )
 
         if submit_btn:
-            human_delay(1, 2)
-            submit_btn.click()
-            human_delay(2, 4)
-            self._log("📨 Unstop application submitted!")
-            return True
+            return self._finalize_submit(submit_btn)
 
         self._log("⚠️  No submit button found on Unstop")
         return False

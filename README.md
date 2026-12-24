@@ -1,206 +1,114 @@
 # Auto-Apply Architect 🚀
 
-A production-ready job application automation tool with:
+A local job-application assistant with:
 
-- **User Dashboard** — resume upload, skill profile, job preferences
-- **Matching Engine** — AI-scored skill comparison against job descriptions
-- **Automation Engine** — Playwright + stealth for LinkedIn, Internshala, Unstop
-- **Application Tracker** — SQLite database logging every application
-- **Background Workers** — threading so the browser runs without blocking the UI
-- **Security** — Fernet-encrypted cookie storage, dotenv secrets
+- **Dashboard** — profile, resume upload (used for skill extraction), job preferences
+- **Matching engine** — deterministic 0–100 scoring of each job against your role/skills/location
+- **Automation** — Playwright + stealth for LinkedIn (Easy Apply), Internshala, Unstop
+- **Tracker** — SQLite log of every application, with duplicate prevention
+- **Optional AI** — Gemini (free tier) can extract extra skills from your resume. **Everything works without it.**
+- **Security** — Fernet-encrypted cookie storage, secrets from `.env`, localhost-only server
 
---
-
-## Project Structure is shown below
-
-```
-auto_apply_tool/
-├── app.py                      ← Flask server + job orchestrator
-├── .env.example                ← Copy to .env and fill in values
-├── requirements.txt
-│
-├── automation/
-│   ├── base_scraper.py         ← Abstract base: delays, stealth, error handling
-│   ├── linkedin.py             ← LinkedIn Easy Apply scraper
-│   ├── internshala.py          ← Internshala application scraper
-│   └── unstop.py               ← Unstop job application scraper
-│
-├── utils/
-│   ├── matcher.py              ← Skill-match scoring engine (0–100)
-│   ├── resume_parser.py        ← PDF text extraction + skill detection
-│   └── security.py             ← Cookie encryption/decryption (Fernet)
-│
-├── db/
-│   └── tracker.py              ← SQLite application logger (thread-safe)
-│
-├── templates/
-│   └── dashboard.html          ← Full SPA dashboard
-│
-└── resumes/                    ← Uploaded resume PDFs (git-ignored)
-```
-
----
+> ⚠️ **Read first**
+> - LinkedIn's (and some other sites') terms prohibit automated access. Your account can be restricted. Use at your own risk, with your own account, in small batches.
+> - The site selectors are best-effort and **can break whenever a site changes its markup**. Always do a **dry run** first.
+> - The tool does **not** solve or bypass CAPTCHAs / security checkpoints. If one appears, that platform's run stops and you must resolve it manually.
+> - The tool **does not upload your resume** to job sites. It relies on the resume already attached to your account profile there. The PDF you upload in the dashboard is only used to detect your skills.
+> - Screening questions it cannot answer from your profile make LinkedIn applications be skipped. Internshala/Unstop use templated answers — review with a dry run.
 
 ## Setup
 
-### 1. Prerequisites
-
-- Python 3.10+
-- pip
-
-### 2. Install Dependencies
+Tested on Python 3.12.
 
 ```bash
-cd auto_apply_tool
 python -m venv venv
-source venv/bin/activate      # Windows: venv\Scripts\activate
+source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-### 3. Install Playwright Browsers
-
-```bash
 playwright install chromium
 playwright install-deps chromium   # Linux only
-```
-
-### 4. Configure Environment
-
-```bash
-cp .env.example .env
-# Edit .env and set SECRET_KEY and optionally OPENAI_API_KEY
-```
-
-### 5. Run the Server
-
-```bash
+cp .env.example .env               # Windows: copy .env.example .env
 python app.py
 ```
 
-Open **http://localhost:5000** in your browser.
+Open **http://127.0.0.1:5000**.
 
----
+Optional: `pip install -r requirements-dev.txt && python -m pytest` runs the test suite (no browser or network needed).
 
-## How to Use
+## Configuration (`.env`)
 
-### Step 1 — Fill Your Profile
+| Variable | Default | Purpose |
+|---|---|---|
+| `SECRET_KEY` | auto-generated into `.flask_secret` | Encrypts saved session cookies |
+| `GEMINI_API_KEY` | _(empty)_ | Enables AI skill extraction (free tier) |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | A free-tier Gemini model |
+| `AI_PROVIDER` | auto | `gemini`, `openai` (legacy, paid) or `none` |
+| `HEADLESS` | `true` | `false` shows the browser (needed for manual login) |
+| `MAX_APPLY_PER_RUN` | `20` | Cap across all platforms per run |
+| `DRY_RUN` | `false` | Fill forms but never click the final submit |
+| `HOST` / `PORT` | `127.0.0.1` / `5000` | Server binding (keep it on localhost) |
+| `FLASK_DEBUG` | `false` | Werkzeug debugger = remote code execution if exposed |
 
-Enter your name, phone, role, skills, education, experience, and resume PDF.
+## Getting a free Gemini API key
 
-### Step 2 — Select Platforms
+1. Go to **https://aistudio.google.com/apikey** and sign in with a Google account.
+2. Click **Create API key** and copy it.
+3. Put it in your `.env` file: `GEMINI_API_KEY=your-key` (never in code, never commit `.env`).
+4. Restart the app. The dashboard log will show AI extraction results; `GET /api/status` shows whether AI is enabled (it never returns the key).
 
-Check LinkedIn, Internshala, and/or Unstop.
+Things to know (from Google's official docs):
+- Only some models are free. `gemini-3.5-flash-lite` (the default), `gemini-3.1-flash-lite`, `gemini-3.6-flash` and `gemini-3.8-flash` list free input/output on the free tier; `gemini-4-carbon`, `gemini-4-neon` and the Pro models do not. The app refuses to call known paid-only models.
+- Rate limits are per **project**, differ per model and are shown in your own Google AI Studio dashboard; daily quotas reset at midnight Pacific time. When a limit is hit the app logs it and continues with keyword matching.
+- **Privacy:** on the free tier Google states that your content may be used to improve its products. Your resume text (first ~4,000 characters) is sent to Gemini when AI is enabled. If that is not acceptable, leave the key empty or set `AI_PROVIDER=none`.
+- AI results are cached by resume hash (`db/ai_cache.json`), so re-running with the same resume makes no API calls.
 
-### Step 3 — Add Session Cookies (Recommended)
+## How to use
 
-To avoid needing to log in manually every time:
+1. **Fill your profile** (name, phone, role, skills, location, experience, resume PDF).
+2. **Select platforms.**
+3. **Add session cookies** (recommended): log in in Chrome, export with *Cookie-Editor → Export → JSON*, paste into the matching box. Cookies are encrypted at rest. Alternatively set `HEADLESS=false` and log in manually in the browser window (the tool waits up to 5 minutes).
+4. Tick **Dry run** the first time, then **Start**.
+5. Watch the live log. Results appear in *Application History*.
 
-1. Log in to LinkedIn / Internshala in Chrome
-2. Install the **Cookie-Editor** browser extension
-3. Click Export → Copy as JSON
-4. Paste into the "Session Cookies" field in the dashboard
+### What gets recorded
 
-This is more stable than username/password automation and avoids CAPTCHA challenges.
-
-### Step 4 — Click "Start Auto-Apply"
-
-The tool will:
-1. Parse your resume and extract skills
-2. Search for matching jobs on each platform
-3. Score each job (0–100) against your skills and preferences
-4. Apply only to jobs with a score ≥ 40 (configurable in `matcher.py`)
-5. Fill forms with human-like delays and submit
-6. Log every application to the database
-
-### Step 5 — Monitor Progress
-
-The live log panel updates every 2 seconds. After completion, the Application History table shows all submissions.
-
----
-
-## Anti-Bot Protections
-
-LinkedIn and other platforms detect bots aggressively. This tool uses:
-
-| Technique | How |
+| Status | Meaning |
 |---|---|
-| **playwright-stealth** | Patches navigator properties that expose headless Chrome |
-| **Randomised delays** | `human_delay()` sleeps 1.5–4 s between actions; `micro_delay()` between keystrokes |
-| **Realistic User-Agent** | Set to a real Chrome/Windows UA string |
-| **Cookie auth** | Avoids the login flow that is most heavily fingerprinted |
-| **Slow typing** | Characters typed one at a time with random inter-key pauses |
+| `Applied` | The website displayed a confirmation message |
+| `Unconfirmed` | Submit was clicked but no confirmation was detected — **check the site manually** |
+| _(nothing)_ | Skipped, form couldn't be completed safely, or dry run |
 
-> **⚠️ Important:** Even with these measures, running the bot too frequently or against too many jobs in one session can lead to a temporary account restriction. Apply in batches of 10–20 per day. The `MAX_APPLY_PER_RUN` env var enforces a safety cap.
+## Matching
 
----
+`utils/matcher.py` scores 0–100: role-title overlap 40, skill overlap with the job description 40, location 10, experience 10. A job is applied to only if the title shares a word with your role **and** score ≥ 40 (`min_score`). The job description is fetched *before* scoring.
 
-## Skill Matching Engine
+## Project structure
 
-`utils/matcher.py` — `SkillMatcher.score(job)` returns **0–100**:
-
-| Component | Weight |
-|---|---|
-| Role title keyword overlap | 40% |
-| Skill overlap with job description | 40% |
-| Location preference match | 10% |
-| Experience requirement ≤ user's years | 10% |
-
-A job is applied to only if score ≥ `min_score` (default: **40**).
-
----
-
-## Resume Parsing
-
-`utils/resume_parser.py` uses two methods:
-
-1. **Keyword matching** — regex search across 80+ known tech skills in the extracted PDF text
-2. **AI extraction** (optional) — calls GPT-4o-mini if `OPENAI_API_KEY` is set for more nuanced extraction
-
----
-
-## Database Schema
-
-Applications are stored in `db/applications.db` (SQLite):
-
-```sql
-CREATE TABLE applications (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    company     TEXT,
-    role        TEXT,
-    platform    TEXT,     -- 'linkedin' | 'internshala' | 'unstop'
-    job_url     TEXT,
-    status      TEXT,     -- 'Applied' | 'Rejected' | 'Interview' | etc.
-    applied_at  TEXT,     -- ISO 8601 datetime
-    notes       TEXT      -- e.g. "Match score: 72"
-);
+```
+app.py                  Flask server + background orchestrator
+automation/             base_scraper.py, linkedin.py, internshala.py, unstop.py
+utils/                  matcher.py, resume_parser.py, ai_client.py, security.py, config.py
+db/tracker.py           SQLite tracker
+templates/dashboard.html
+tests/                  pytest suite (fake browser objects; no network)
 ```
 
----
+## Adding a platform
 
-## Adding a New Platform
-
-1. Create `automation/my_platform.py` extending `BaseScraper`
-2. Implement `login()`, `search_jobs()`, `apply_to_job()`
-3. Register in `app.py`:
-   ```python
-   SCRAPERS["my_platform"] = MyPlatformScraper
-   ```
-4. Add a checkbox to `templates/dashboard.html`
-
----
+1. Create `automation/my_platform.py` extending `BaseScraper` (implement `login()`, `search_jobs()`, `apply_to_job()`; optionally `fetch_description()`; set `CONFIRM_PHRASES`).
+2. Register it in `SCRAPERS` in `app.py`, add a checkbox (and cookie box) to `templates/dashboard.html`.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `playwright install` fails | Run with `sudo` on Linux or as admin on Windows |
-| Cookie login doesn't work | Log out and re-export cookies; they expire after ~24 h |
-| Bot gets detected | Reduce `MAX_APPLY_PER_RUN`, increase delays in `base_scraper.py` |
-| PDF text extraction empty | Install `pdfminer.six`: `pip install pdfminer.six` |
-| `cryptography` import error | `pip install cryptography` |
+| `Executable doesn't exist` | Run `playwright install chromium` |
+| `No module named 'pkg_resources'` | `pip install "setuptools<81"` (already in requirements.txt) |
+| "Cookie login failed" | Re-export cookies (they expire); or `HEADLESS=false` and log in manually |
+| Security checkpoint / CAPTCHA | Solve it in a normal browser, then retry |
+| "Gemini rejected the API key" | Re-check `GEMINI_API_KEY`; create a new key in AI Studio |
+| "quota or rate limit reached" | Wait; the app continues without AI |
+| Nothing found / all skipped | Selectors may be outdated — see the log; try `HEADLESS=false` |
 
----
+## Legal & ethical disclaimer
 
-## Legal & Ethical Disclaimer
-
-This tool automates actions on third-party platforms. Use it only for **your own job applications**, with **your own account**. Review each platform's Terms of Service before using. The authors are not responsible for account restrictions arising from use of this tool.
+Use only for **your own job applications**, with **your own account**, and review each platform's Terms of Service. The authors are not responsible for account restrictions.

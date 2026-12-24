@@ -104,6 +104,7 @@
       max-height: 260px; overflow-y: auto;
       font-family: 'Consolas', monospace; font-size: .82rem;
       color: #a0e4a8; line-height: 1.7;
+      white-space: pre-wrap; word-break: break-word;
     }
 
     /* ── Applications Table ───────────────────────── */
@@ -223,7 +224,18 @@
             <label>Internshala Cookies (JSON)</label>
             <textarea name="internshala_cookies" rows="3" placeholder='[{"name":"_session_id","value":"..."}]'></textarea>
           </div>
+          <div class="form-group">
+            <label>Unstop Cookies (JSON)</label>
+            <textarea name="unstop_cookies" rows="3" placeholder='[{"name":"...","value":"..."}]'></textarea>
+          </div>
         </details>
+
+        <div class="form-group" style="margin-top:16px">
+          <div class="checkbox-row">
+            <label><input type="checkbox" name="dry_run" /> 🧪 Dry run — fill forms but do <b>not</b> submit anything</label>
+          </div>
+          <div class="hint">Recommended for your first run on each platform.</div>
+        </div>
 
         <div style="margin-top:20px">
           <button type="submit" class="btn btn-primary" id="submit-btn">
@@ -267,6 +279,9 @@
 <script>
 // ── Helpers ──────────────────────────────────────
 const $ = s => document.querySelector(s);
+// Company / role names are scraped from third-party sites: never insert them as raw HTML.
+const esc = v => String(v ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 // ── Load application history on page load ────────
 async function loadApplications() {
@@ -277,12 +292,12 @@ async function loadApplications() {
     if (!apps.length) return;
     tbody.innerHTML = apps.map((a, i) => `
       <tr>
-        <td>${a.id}</td>
-        <td>${a.company}</td>
-        <td>${a.role}</td>
-        <td><span class="platform-badge p-${a.platform}">${a.platform}</span></td>
-        <td>${a.applied_at?.slice(0, 10) || ''}</td>
-        <td>${a.status}</td>
+        <td>${esc(a.id)}</td>
+        <td>${esc(a.company)}</td>
+        <td>${esc(a.role)}</td>
+        <td><span class="platform-badge p-${esc(a.platform)}">${esc(a.platform)}</span></td>
+        <td>${esc(a.applied_at?.slice(0, 10) || '')}</td>
+        <td>${esc(a.status)}</td>
       </tr>
     `).join('');
   } catch(e) { /* ignore */ }
@@ -331,12 +346,12 @@ function pollJob(jobId) {
       const data = await res.json();
 
       // Update badge
-      badge.className = `status-badge badge-${data.status}`;
+      badge.className = `status-badge badge-${esc(data.status)}`;
       badge.textContent = data.status.charAt(0).toUpperCase() + data.status.slice(1);
 
       // Update log
       if (data.log?.length) {
-        logBox.innerHTML = data.log.join('\n');
+        logBox.textContent = data.log.join('\n');
         logBox.scrollTop = logBox.scrollHeight;
       }
 

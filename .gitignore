@@ -4,6 +4,8 @@ __pycache__/
 .env
 resumes/
 db/applications.db
+db/ai_cache.json
 user_data.json
+.flask_secret
 *.log
 .DS_Store
